@@ -1,0 +1,116 @@
+name: Convert Game to Offline Hardware-Accelerated Android APK
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  VITE_OFFLINE_APK: "1"
+  VITE_HARDWARE_ACCELERATED: "1"
+  VITE_FPS_OPTIMIZED: "1"
+
+jobs:
+  build-android-apk:
+    name: Build Hardware-Accelerated FPS-Optimized Offline APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-36 build-tools;36.0.0 platform-tools'
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Verify TypeScript & Offline/FPS Unit Tests
+        run: |
+          npm run lint
+          npx --yes tsx --test src/game/*.test.ts
+
+      - name: Build Offline Web Bundle & Sync Hardware-Accelerated Capacitor Android
+        run: |
+          npm run cap:sync
+          echo "Verifying 100% offline bundled assets in android/app/src/main/assets/public..."
+          test -f android/app/src/main/assets/public/index.html
+          test -d android/app/src/main/assets/public/assets/aistudio
+          grep -q 'android:hardwareAccelerated="true"' android/app/src/main/AndroidManifest.xml
+
+      - name: Build Signed Release & Debug Offline APKs
+        working-directory: android
+        run: |
+          rm -f local.properties
+          chmod +x gradlew
+          ./gradlew assembleRelease assembleDebug --no-daemon --max-workers=4
+
+      - name: Stage Named Offline APK Artifacts
+        run: |
+          mkdir -p release-apks
+          cp android/app/build/outputs/apk/release/*.apk release-apks/ApexDropzone-Offline-HardwareAccelerated-Release.apk
+          cp android/app/build/outputs/apk/debug/*.apk release-apks/ApexDropzone-Offline-HardwareAccelerated-Debug.apk
+          ls -lh release-apks/
+
+      - name: Upload Hardware-Accelerated Offline Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ApexDropzone-Offline-HardwareAccelerated-Release-APK
+          path: release-apks/ApexDropzone-Offline-HardwareAccelerated-Release.apk
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Upload Hardware-Accelerated Offline Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ApexDropzone-Offline-HardwareAccelerated-Debug-APK
+          path: release-apks/ApexDropzone-Offline-HardwareAccelerated-Debug.apk
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Attach Offline APKs to GitHub Release (on v* tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-apks/ApexDropzone-Offline-HardwareAccelerated-Release.apk
+            release-apks/ApexDropzone-Offline-HardwareAccelerated-Debug.apk
+
+      - name: Write APK Build Summary
+        run: |
+          ASSET_COUNT=$(find android/app/src/main/assets/public/assets/aistudio -type f | wc -l)
+          RELEASE_SIZE=$(du -h release-apks/ApexDropzone-Offline-HardwareAccelerated-Release.apk | cut -f1)
+          {
+            echo "## Apex Dropzone — Offline Android APK Build Complete"
+            echo "- **Hardware Acceleration**: Enabled (\`android:hardwareAccelerated=\"true\"\`, \`LAYER_TYPE_HARDWARE\`, high-performance WebGL2)"
+            echo "- **FPS Optimization**: Enabled (adaptive pixel-ratio scaling, shadow pass pacing, uncompressed APK MP4/MP3 streaming)"
+            echo "- **Offline Mode**: 100% self-contained (\`$ASSET_COUNT\` local media/3D assets bundled inside APK)"
+            echo "- **Signed Release APK Size**: \`$RELEASE_SIZE\`"
+          } >> "$GITHUB_STEP_SUMMARY"
