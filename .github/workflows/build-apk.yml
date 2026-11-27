@@ -26,7 +26,14 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
+
+      - name: Cache npm packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-${{ hashFiles('package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-npm-
 
       - name: Set up Java 21 (Temurin)
         uses: actions/setup-java@v4
@@ -34,10 +41,23 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Setup Android SDK
+      - name: Setup Android SDK (API 36 & Build Tools 36.0.0)
         uses: android-actions/setup-android@v3
         with:
-          packages: 'platforms;android-36 build-tools;36.0.0 platform-tools'
+          packages: |
+            platforms;android-36
+            build-tools;36.0.0
+            platform-tools
+
+      - name: Verify Android SDK & Accept Licenses
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "Using ANDROID_HOME=$SDK_ROOT"
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          if [ ! -d "$SDK_ROOT/platforms/android-36" ] || [ ! -d "$SDK_ROOT/build-tools/36.0.0" ]; then
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+          fi
+          ls -la "$SDK_ROOT/platforms" "$SDK_ROOT/build-tools"
 
       - name: Cache Gradle packages
         uses: actions/cache@v4
@@ -50,12 +70,12 @@ jobs:
             ${{ runner.os }}-gradle-
 
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Verify TypeScript & Offline/FPS Unit Tests
         run: |
           npm run lint
-          npx --yes tsx --test src/game/*.test.ts
+          npx --no-install tsx --test src/game/*.test.ts
 
       - name: Build Offline Web Bundle & Sync Hardware-Accelerated Capacitor Android
         run: |
@@ -75,8 +95,11 @@ jobs:
       - name: Stage Named Offline APK Artifacts
         run: |
           mkdir -p release-apks
-          cp android/app/build/outputs/apk/release/*.apk release-apks/ApexDropzone-Offline-HardwareAccelerated-Release.apk
-          cp android/app/build/outputs/apk/debug/*.apk release-apks/ApexDropzone-Offline-HardwareAccelerated-Debug.apk
+          REL_APK=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          DBG_APK=$(find android/app/build/outputs/apk/debug -name "*.apk" | head -n 1)
+          test -n "$REL_APK" && test -n "$DBG_APK"
+          cp "$REL_APK" release-apks/ApexDropzone-Offline-HardwareAccelerated-Release.apk
+          cp "$DBG_APK" release-apks/ApexDropzone-Offline-HardwareAccelerated-Debug.apk
           ls -lh release-apks/
 
       - name: Upload Hardware-Accelerated Offline Release APK

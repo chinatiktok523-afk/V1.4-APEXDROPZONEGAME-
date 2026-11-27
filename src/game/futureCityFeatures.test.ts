@@ -201,9 +201,12 @@ test('GitHub APK workflow and Android config enforce hardware acceleration, offl
   assert.match(wf, /VITE_HARDWARE_ACCELERATED:\s*"1"/);
   assert.match(wf, /VITE_FPS_OPTIMIZED:\s*"1"/);
   assert.match(wf, /upload-artifact@v4/);
+  assert.equal(/cache:\s*npm/.test(wf), false, 'Workflow must not use setup-node cache: npm without package-lock.json');
+  assert.match(wf, /platforms;android-36/);
+  assert.match(wf, /build-tools;36\.0\.0/);
 
   const gradle = fs.readFileSync(path.resolve(process.cwd(), 'android/app/build.gradle'), 'utf8');
-  assert.match(gradle, /noCompress\s+'mp4',\s+'mp3'/);
+  assert.match(gradle, /noCompress\s*\+=\s*\['mp4',\s*'mp3'/);
 
   const manifest = fs.readFileSync(path.resolve(process.cwd(), 'android/app/src/main/AndroidManifest.xml'), 'utf8');
   assert.match(manifest, /android:hardwareAccelerated="true"/);
