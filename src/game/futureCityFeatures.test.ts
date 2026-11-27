@@ -204,6 +204,8 @@ test('GitHub APK workflow and Android config enforce hardware acceleration, offl
   assert.equal(/cache:\s*npm/.test(wf), false, 'Workflow must not use setup-node cache: npm without package-lock.json');
   assert.match(wf, /platforms;android-36/);
   assert.match(wf, /build-tools;36\.0\.0/);
+  assert.match(wf, /gh release (create|upload)/);
+  assert.equal(/if:\s*startsWith\(github\.ref/.test(wf), false, 'Release attachment should run for all builds, not only v* tags');
 
   const gradle = fs.readFileSync(path.resolve(process.cwd(), 'android/app/build.gradle'), 'utf8');
   assert.match(gradle, /noCompress\s*\+=\s*\['mp4',\s*'mp3'/);

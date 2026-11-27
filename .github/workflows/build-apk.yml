@@ -116,13 +116,32 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      - name: Attach Offline APKs to GitHub Release (on v* tags)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            release-apks/ApexDropzone-Offline-HardwareAccelerated-Release.apk
-            release-apks/ApexDropzone-Offline-HardwareAccelerated-Debug.apk
+      - name: Attach Offline APKs to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${{ github.ref_name }}"
+            TITLE="Apex Dropzone Offline APK (${TAG})"
+          else
+            TAG="latest-offline-apk"
+            TITLE="Apex Dropzone Offline APK (Latest Build)"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              release-apks/ApexDropzone-Offline-HardwareAccelerated-Release.apk \
+              release-apks/ApexDropzone-Offline-HardwareAccelerated-Debug.apk \
+              --clobber
+            gh release edit "$TAG" --title "$TITLE" --target "${{ github.sha }}" --latest
+          else
+            gh release create "$TAG" \
+              release-apks/ApexDropzone-Offline-HardwareAccelerated-Release.apk \
+              release-apks/ApexDropzone-Offline-HardwareAccelerated-Debug.apk \
+              --title "$TITLE" \
+              --target "${{ github.sha }}" \
+              --notes "Hardware-accelerated, FPS-optimized 100% offline Android APK build." \
+              --latest
+          fi
 
       - name: Write APK Build Summary
         run: |
