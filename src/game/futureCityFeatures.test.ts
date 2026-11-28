@@ -179,17 +179,19 @@ test('Hardware Acceleration defaults enabled and resolves cleanly in Graphics Pr
   assert.equal(offProfile.hardwareAcceleration, false);
 });
 
-test('Android/mobile pixel ratio cap and shadow stride scale cleanly for smooth FPS', () => {
+test('Android/mobile pixel ratio cap and shadow stride scale cleanly for crisp High quality and smooth FPS', () => {
   const mobileHigh = computeOptimalPixelRatio('high', 3, false, true, 0, true);
   const desktopHigh = computeOptimalPixelRatio('high', 3, false, false, 0, true);
-  assert.equal(mobileHigh, 1.25, 'Mobile high preset caps DPR to 1.25 for high Android FPS');
-  assert.equal(desktopHigh, 1.75);
+  assert.equal(mobileHigh, 1.85, 'Mobile high preset renders crisp 1.85x DPR for sharp visuals');
+  assert.equal(desktopHigh, 2.0, 'Desktop high preset preserves sharp 2.0x DPR');
 
   const mobileTier2 = computeOptimalPixelRatio('high', 3, false, true, 2, true);
-  assert.ok(mobileTier2 < mobileHigh, 'Adaptive Tier 2 dynamically reduces fill-rate to recover FPS');
+  assert.ok(mobileTier2 < mobileHigh, 'Adaptive Tier 2 dynamically trims fill-rate to recover FPS');
+  assert.ok(mobileTier2 >= 1.65, 'High preset retains crisp resolution even under Adaptive Tier 2');
 
   assert.equal(computeShadowUpdateStride(true, true, 0), 2);
   assert.equal(computeShadowUpdateStride(true, true, 1), 3);
+  assert.equal(computeShadowUpdateStride(true, false, 0), 1);
   assert.equal(computeShadowUpdateStride(false, true, 2), 1);
 });
 

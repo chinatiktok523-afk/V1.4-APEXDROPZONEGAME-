@@ -53,6 +53,7 @@ import { TacticalRadar } from './TacticalRadar';
 import { WeaponArt } from './WeaponArt';
 import { MansionControlsOverlay } from './MansionControlsOverlay';
 import type { MansionCarDoorAction } from '../game/mansionSystems';
+import { buildPresetGraphicsPatch } from '../game/lobbyConfig';
 
 interface GameHUDProps {
   hud: HudState;
@@ -1576,7 +1577,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   key={q.id}
                   type="button"
                   onClick={() =>
-                    onUpdateHudSettings({ ...hudSettings, graphicsQuality: q.id })
+                    onUpdateHudSettings({
+                      ...hudSettings,
+                      ...buildPresetGraphicsPatch(q.id),
+                      hardwareAcceleration: hudSettings.hardwareAcceleration ?? true,
+                    })
                   }
                   className={`py-1 px-1.5 rounded text-[10px] font-mono border transition-colors ${
                     hudSettings.graphicsQuality === q.id

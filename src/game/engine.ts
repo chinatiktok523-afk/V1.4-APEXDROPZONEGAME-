@@ -312,6 +312,7 @@ export class ShooterEngine {
   private isSoftwareGl: boolean;
   private initialized = false;
   private builtQuality = DEFAULT_HUD_SETTINGS.graphicsQuality;
+  private builtTextureQuality = DEFAULT_HUD_SETTINGS.graphicsQuality;
 
   private textures: ProceduralTextureSet | null = null;
   private materials: MaterialLibrary | null = null;
@@ -421,6 +422,7 @@ export class ShooterEngine {
   private rainPositions: Float32Array | null = null;
   private rainMat: THREE.MeshBasicMaterial | null = null;
   private composer: EffectComposer | null = null;
+  private composerRT: THREE.WebGLRenderTarget | null = null;
   private bloomPass: UnrealBloomPass | null = null;
   private usePostProcessing = false;
   private mapId: MapId = 'simulator_city';
@@ -755,13 +757,13 @@ export class ShooterEngine {
     })();
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl && !this.isMobileDevice,
+      antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.92;
-    this.renderer.shadowMap.type = THREE.BasicShadowMap;
+    this.renderer.toneMappingExposure = 0.94;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.setSize(
       container.clientWidth || window.innerWidth,
       container.clientHeight || window.innerHeight,
@@ -888,6 +890,7 @@ export class ShooterEngine {
     const q = gfxInit.mapQuality;
     const texQ = gfxInit.textureQuality;
     this.builtQuality = q;
+    this.builtTextureQuality = texQ;
     report(62, 'Procedural Textures', `Generating ${texQ.toUpperCase()} surface maps...`);
     await this.yieldFrame();
     if (this.disposed) return;
@@ -1004,14 +1007,18 @@ export class ShooterEngine {
       if (prevProfile.mapQuality !== nextProfile.mapQuality || prevProfile.preset !== nextProfile.preset) {
         this.arena?.realisticTargets?.grass?.setQuality(nextProfile.mapQuality, this.isSoftwareGl);
       }
-      if (
-        this.initialized &&
-        this.phase === 'menu' &&
-        (prevProfile.mapQuality !== nextProfile.mapQuality ||
-          prevProfile.textureQuality !== nextProfile.textureQuality ||
-          prevProfile.preset !== nextProfile.preset)
-      ) {
-        this.rebuildWorld(this.mapId);
+      const needsWorldRebuild =
+        this.builtQuality !== nextProfile.mapQuality ||
+        this.builtTextureQuality !== nextProfile.textureQuality;
+      if (this.initialized && needsWorldRebuild) {
+        if (this.phase === 'menu') {
+          this.rebuildWorld(this.mapId);
+        } else if (
+          (this.phase === 'playing' || this.phase === 'paused') &&
+          !this.activeVehicleId
+        ) {
+          this.rebuildWorldPreservingPlayState();
+        }
       }
     }
   }
@@ -1094,7 +1101,7 @@ export class ShooterEngine {
         this.renderer.shadowMap.needsUpdate = true;
       }
     }
-    if (this.usePostProcessing && this.composer && this.adaptiveTier < 2) {
+    if (this.usePostProcessing && this.composer && (gfx.preset === 'high' || this.adaptiveTier < 2)) {
       this.composer.render();
     } else {
       this.renderer.render(this.scene, this.camera);
@@ -1125,6 +1132,24 @@ export class ShooterEngine {
     );
     this.renderer.setPixelRatio(targetRatio);
 
+    if (this.textures && !this.isSoftwareGl) {
+      const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+      const targetAniso = Math.max(
+        1,
+        gfx.textureQuality === 'low'
+          ? Math.min(4, maxAniso)
+          : gfx.textureQuality === 'medium'
+            ? Math.min(8, maxAniso)
+            : Math.min(16, maxAniso),
+      );
+      for (const value of Object.values(this.textures)) {
+        if (value instanceof THREE.Texture && value.anisotropy !== targetAniso) {
+          value.anisotropy = targetAniso;
+          value.needsUpdate = true;
+        }
+      }
+    }
+
     const wantReflections = gfx.reflectionQuality !== 'off' && !this.isSoftwareGl;
     if (wantReflections && !this.envRT) {
       const pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -1134,7 +1159,11 @@ export class ShooterEngine {
       pmrem.dispose();
     }
     this.scene.environment = wantReflections ? (this.envRT?.texture ?? null) : null;
-    this.scene.environmentIntensity = gfx.reflectionQuality === 'high' ? 0.42 : 0.24;
+    this.scene.environmentIntensity = wantReflections
+      ? gfx.reflectionQuality === 'high'
+        ? 0.56
+        : 0.28
+      : 0;
 
     const shadowsOn =
       !this.isSoftwareGl &&
@@ -1150,16 +1179,34 @@ export class ShooterEngine {
     if (this.renderer.shadowMap.type !== nextShadowType) {
       this.renderer.shadowMap.type = nextShadowType;
       this.renderer.shadowMap.needsUpdate = true;
+      if (!this.isSoftwareGl) {
+        const touched = new Set<THREE.Material>();
+        this.scene.traverse((obj) => {
+          const m = obj as THREE.Mesh;
+          if (!m.receiveShadow || !m.material) return;
+          const mats = Array.isArray(m.material) ? m.material : [m.material];
+          for (let i = 0; i < mats.length; i++) {
+            const mat = mats[i];
+            if (mat && !touched.has(mat)) {
+              touched.add(mat);
+              mat.needsUpdate = true;
+            }
+          }
+        });
+      }
     }
 
-    const mapSize = gfx.shadowQuality === 'high' ? 1536 : gfx.shadowQuality === 'medium' ? 1024 : 512;
+    const mapSize =
+      gfx.shadowQuality === 'high' ? 2048 : gfx.shadowQuality === 'medium' ? 1024 : 512;
     if (this.keyLight.shadow.mapSize.x !== mapSize) {
       this.keyLight.shadow.map?.dispose();
       this.keyLight.shadow.map = null;
       this.keyLight.shadow.mapSize.set(mapSize, mapSize);
     }
 
-    const frustum = gfx.shadowQuality === 'high' ? 60 : gfx.shadowQuality === 'medium' ? 46 : 34;
+    const frustum = gfx.shadowQuality === 'high' ? 48 : gfx.shadowQuality === 'medium' ? 46 : 34;
+    this.keyLight.shadow.bias = gfx.shadowQuality === 'high' ? -0.00035 : -0.0005;
+    this.keyLight.shadow.normalBias = gfx.shadowQuality === 'high' ? 0.025 : 0.02;
     this.keyLight.shadow.camera.left = -frustum;
     this.keyLight.shadow.camera.right = frustum;
     this.keyLight.shadow.camera.top = frustum;
@@ -1196,9 +1243,16 @@ export class ShooterEngine {
       const w = this.container.clientWidth || window.innerWidth;
       const h = Math.max(1, this.container.clientHeight || window.innerHeight);
       if (!this.composer) {
-        this.composer = new EffectComposer(this.renderer);
+        const msaaSamples = this.renderer.capabilities.isWebGL2 ? (this.isMobileDevice ? 2 : 4) : 0;
+        const rtW = Math.max(1, Math.round(w * targetRatio));
+        const rtH = Math.max(1, Math.round(h * targetRatio));
+        this.composerRT = new THREE.WebGLRenderTarget(rtW, rtH, {
+          type: THREE.HalfFloatType,
+          samples: msaaSamples,
+        });
+        this.composer = new EffectComposer(this.renderer, this.composerRT);
         this.composer.addPass(new RenderPass(this.scene, this.camera));
-        this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.16, 0.32, 1.28);
+        this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.14, 0.28, 1.15);
         this.composer.addPass(this.bloomPass);
         this.composer.addPass(new OutputPass());
       }
@@ -1236,7 +1290,6 @@ export class ShooterEngine {
     this.keyLight.color.setHex(0xfff5e0);
     this.keyLight.intensity = 1.62;
     this.rimLight.intensity = 0.38;
-    this.scene.environmentIntensity = 0.4;
   }
 
   private applyLoadoutMaterials() {
@@ -1393,11 +1446,14 @@ export class ShooterEngine {
       this.textures = null;
     }
 
-    const q = this.hudSettings.graphicsQuality;
-    this.builtQuality = q;
+    const gfx = resolveGraphicsProfile(this.hudSettings, this.isSoftwareGl);
+    const mapQ = gfx.mapQuality;
+    const texQ = gfx.textureQuality;
+    this.builtQuality = mapQ;
+    this.builtTextureQuality = texQ;
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-    this.textures = createProceduralTextures(maxAniso, q);
-    this.materials = createMaterialLibrary(this.textures, this.isSoftwareGl, q);
+    this.textures = createProceduralTextures(maxAniso, texQ);
+    this.materials = createMaterialLibrary(this.textures, this.isSoftwareGl, mapQ);
     this.bulletHoleMat?.dispose();
     this.bulletHoleMat = new THREE.MeshBasicMaterial({
       map: this.textures.bulletHoleTex,
@@ -1414,7 +1470,7 @@ export class ShooterEngine {
       this.materials,
       this.isSoftwareGl,
       mapId,
-      q,
+      mapQ,
     );
     this.arenaColliderGrid = createColliderSpatialGrid(this.arena.colliders, 24);
 
@@ -1447,6 +1503,46 @@ export class ShooterEngine {
     this.buildLobbyShowcase();
     this.applyLoadoutMaterials();
     this.syncLobbyPreviewState();
+  }
+
+  private rebuildWorldPreservingPlayState() {
+    const savedPos = this.playerPos.clone();
+    const savedVel = this.playerVel.clone();
+    const savedYaw = this.yaw;
+    const savedPitch = this.pitch;
+    const savedHealth = this.health;
+    const savedArmor = this.armor;
+    const savedGrounded = this.isGrounded;
+    const savedGroundY = this.smoothedGroundY;
+    const savedEyeY = this.smoothedEyeY;
+
+    this.rebuildWorld(this.mapId);
+    this.ensureRainSystem();
+    this.ensureElectricSparkPool();
+    this.applyEnvironmentToScene(this.envSnapshot, 0);
+
+    this.playerPos.copy(savedPos);
+    this.playerVel.copy(savedVel);
+    this.yaw = savedYaw;
+    this.targetYaw = savedYaw;
+    this.pitch = savedPitch;
+    this.targetPitch = savedPitch;
+    this.health = savedHealth;
+    this.armor = savedArmor;
+    this.isGrounded = savedGrounded;
+    this.smoothedGroundY = savedGroundY;
+    this.smoothedEyeY = savedEyeY;
+
+    if (this.playerThirdPersonRig) {
+      this.playerThirdPersonRig.root.visible = this.perspective === 'third';
+      this.playerThirdPersonRig.root.position.copy(this.playerPos);
+      this.playerThirdPersonRig.root.rotation.set(0, this.yaw, 0);
+    }
+    this.weaponMount.visible = this.perspective === 'first' && !this.activeVehicleId && !this.seatedSpot;
+    if (this.fpArms) {
+      this.fpArms.group.visible = this.weaponMount.visible;
+    }
+    this.emitHud();
   }
 
   private clearDynamicEntities() {
@@ -6215,12 +6311,13 @@ export class ShooterEngine {
         this.adaptiveSampleTime = 0;
         this.adaptiveSampleFrames = 0;
         const prevTier = this.adaptiveTier;
-        if (windowFps < 38 && this.adaptiveTier < 2) {
+        const lowFpsThreshold = tickQ === 'high' ? 28 : 38;
+        if (windowFps < lowFpsThreshold && this.adaptiveTier < 2) {
           this.adaptiveTier = (this.adaptiveTier + 1) as 0 | 1 | 2;
           this.adaptiveHighFpsTime = 0;
-        } else if (windowFps >= 52 && this.adaptiveTier > 0) {
+        } else if (windowFps >= 48 && this.adaptiveTier > 0) {
           this.adaptiveHighFpsTime += 1.4;
-          if (this.adaptiveHighFpsTime >= 4.0) {
+          if (this.adaptiveHighFpsTime >= 3.0) {
             this.adaptiveTier = (this.adaptiveTier - 1) as 0 | 1 | 2;
             this.adaptiveHighFpsTime = 0;
           }
@@ -6250,7 +6347,18 @@ export class ShooterEngine {
       this.adaptiveHighFpsTime = 0;
     }
 
-    const tierScale = this.adaptiveTier === 2 ? 0.68 : this.adaptiveTier === 1 ? 0.84 : 1.0;
+    const tierScale =
+      tickQ === 'high'
+        ? this.adaptiveTier === 2
+          ? 0.9
+          : this.adaptiveTier === 1
+            ? 0.95
+            : 1.0
+        : this.adaptiveTier === 2
+          ? 0.68
+          : this.adaptiveTier === 1
+            ? 0.84
+            : 1.0;
     this.adaptiveDistMul = baseDistMul * tierScale;
 
     if (this.phase === 'menu') {
@@ -9155,6 +9263,8 @@ export class ShooterEngine {
     this.envRT = null;
     this.composer?.dispose();
     this.composer = null;
+    this.composerRT?.dispose();
+    this.composerRT = null;
     this.bloomPass = null;
     this.renderer.dispose();
 

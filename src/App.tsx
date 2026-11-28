@@ -165,6 +165,10 @@ function loadHudSettings(): HudSettings {
         typeof parsed.drawDistance === 'number'
           ? Math.min(1.4, Math.max(0.6, parsed.drawDistance))
           : DEFAULT_HUD_SETTINGS.drawDistance,
+      hardwareAcceleration:
+        typeof parsed.hardwareAcceleration === 'boolean'
+          ? parsed.hardwareAcceleration
+          : DEFAULT_HUD_SETTINGS.hardwareAcceleration,
       language:
         parsed.language === 'en' ||
         parsed.language === 'es' ||

@@ -201,13 +201,24 @@ export function computeOptimalPixelRatio(
   if (isSoftwareGl) return 0.8;
   let base: number;
   if (preset === 'low') {
-    base = Math.min(safeDpr, isMobileDevice ? 0.82 : 0.85);
+    base = Math.min(safeDpr, isMobileDevice ? 0.82 : 0.88);
   } else if (preset === 'high') {
-    base = Math.min(safeDpr, isMobileDevice ? 1.25 : 1.75);
+    base = Math.min(safeDpr, isMobileDevice ? 1.85 : 2.0);
   } else {
-    base = Math.min(safeDpr, isMobileDevice ? 1.0 : 1.15);
+    base = Math.min(safeDpr, isMobileDevice ? 1.15 : 1.35);
   }
-  const tierMul = adaptiveTier === 2 ? 0.82 : adaptiveTier === 1 ? 0.91 : 1.0;
+  const tierMul =
+    preset === 'high'
+      ? adaptiveTier === 2
+        ? 0.9
+        : adaptiveTier === 1
+          ? 0.95
+          : 1.0
+      : adaptiveTier === 2
+        ? 0.82
+        : adaptiveTier === 1
+          ? 0.91
+          : 1.0;
   const hwBonus = hardwareAcceleration ? 1.0 : 0.9;
   return Math.round(Math.max(0.7, base * tierMul * hwBonus) * 100) / 100;
 }
@@ -222,8 +233,8 @@ export function computeShadowUpdateStride(
 ): number {
   if (!hardwareAcceleration) return 1;
   if (adaptiveTier >= 2 || (isMobileDevice && adaptiveTier >= 1)) return 3;
-  if (isMobileDevice || adaptiveTier === 0) return 2;
-  return 2;
+  if (isMobileDevice) return 2;
+  return adaptiveTier === 0 ? 1 : 2;
 }
 
 export interface LobbyCopyDictionary {

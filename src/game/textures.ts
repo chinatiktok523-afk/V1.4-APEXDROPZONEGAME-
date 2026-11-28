@@ -58,6 +58,9 @@ function configureTexture(
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
   tex.anisotropy = Math.max(1, anisoCap);
   tex.needsUpdate = true;
   return tex;
@@ -145,14 +148,15 @@ export function createProceduralTextures(
   };
 
   const isLow = quality === 'low';
-  const dimScale = isLow ? 0.75 : 1.0;
-  const detailScale = isLow ? 0.55 : 1.0;
+  const isHigh = quality === 'high';
+  const dimScale = isLow ? 0.5 : isHigh ? 2.0 : 1.0;
+  const detailScale = isLow ? 0.55 : isHigh ? 1.65 : 1.0;
   const anisoCap = isLow
     ? Math.min(4, maxAnisotropy)
     : quality === 'medium'
       ? Math.min(8, maxAnisotropy)
       : Math.min(16, maxAnisotropy);
-  const sz = (base: number) => Math.max(64, Math.round(base * dimScale));
+  const sz = (base: number) => Math.min(1024, Math.max(64, Math.round(base * dimScale)));
 
   // 1. Terrain Albedo + Bump
   const tSize = sz(512);
