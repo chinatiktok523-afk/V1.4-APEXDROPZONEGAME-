@@ -135,9 +135,9 @@ export function createSplatTerrainMaterial(
     : new THREE.MeshStandardMaterial({
         color: 0xffffff,
         map: textures.terrainAlbedo,
-        normalMap: textures.terrainNormal ?? undefined,
+        ...(textures.terrainNormal ? { normalMap: textures.terrainNormal } : {}),
         normalScale: new THREE.Vector2(0.85, 0.85),
-        roughnessMap: textures.terrainRoughness ?? undefined,
+        ...(textures.terrainRoughness ? { roughnessMap: textures.terrainRoughness } : {}),
         roughness: 0.92,
         metalness: 0.03,
         vertexColors: true,
@@ -330,7 +330,7 @@ export function populateOrganicBoulders(
       })
     : new THREE.MeshStandardMaterial({
         map: textures.rockAlbedo,
-        normalMap: textures.rockNormal ?? undefined,
+        ...(textures.rockNormal ? { normalMap: textures.rockNormal } : {}),
         normalScale: new THREE.Vector2(1.1, 1.1),
         vertexColors: true,
         roughness: 0.88,
@@ -501,7 +501,7 @@ export function populateOrganicTrees(
       })
     : new THREE.MeshStandardMaterial({
         map: textures.barkAlbedo,
-        normalMap: textures.barkNormal ?? undefined,
+        ...(textures.barkNormal ? { normalMap: textures.barkNormal } : {}),
         normalScale: new THREE.Vector2(0.95, 0.95),
         roughness: 0.9,
         metalness: 0.02,
@@ -1055,6 +1055,9 @@ export function createRealisticWater(
     mesh,
     uniforms,
     update: (elapsed: number, sunDir?: THREE.Vector3, skyHorizon?: THREE.Color, sunColor?: THREE.Color) => {
+      if (!sunDir && !skyHorizon && !sunColor && uniforms.uTime.value === elapsed) {
+        return;
+      }
       uniforms.uTime.value = elapsed;
       if (sunDir) uniforms.uSunDir.value.copy(sunDir).normalize();
       if (skyHorizon) uniforms.uSkyHorizon.value.copy(skyHorizon);
@@ -1216,6 +1219,17 @@ export function createAtmosphericSkyDome(
     skyMat,
     uniforms,
     update: (elapsed, sunDir, zenithCol, horizonCol, sunCol, nightMix, cloudOpacity) => {
+      if (
+        !sunDir &&
+        !zenithCol &&
+        !horizonCol &&
+        !sunCol &&
+        nightMix === undefined &&
+        cloudOpacity === undefined &&
+        uniforms.uTime.value === elapsed
+      ) {
+        return;
+      }
       uniforms.uTime.value = elapsed;
       if (sunDir) uniforms.uSunDir.value.copy(sunDir).normalize();
       if (zenithCol) uniforms.uZenithColor.value.copy(zenithCol);

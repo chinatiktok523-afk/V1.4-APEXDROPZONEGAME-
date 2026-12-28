@@ -425,6 +425,44 @@ export class ShooterEngine {
   private composerRT: THREE.WebGLRenderTarget | null = null;
   private bloomPass: UnrealBloomPass | null = null;
   private usePostProcessing = false;
+  private lastComposerW = 0;
+  private lastComposerH = 0;
+  private lastComposerRatio = 0;
+  private lastShadowFrustum = 0;
+  private helipadCheckAccum = 0;
+  private readonly _portalActorsScratch: Array<{ x: number; z: number }> = [];
+  private readonly _activeHelisScratch: Array<{
+    x: number;
+    z: number;
+    hasDriver: boolean;
+    destroyed: boolean;
+  }> = [];
+  private readonly _playerVehColScratch = { x: 0, z: 0, yaw: 0, radius: 0 };
+  private readonly onNpcCarHorn = (distMeters: number) => soundEngine.playNpcCarHorn(distMeters);
+  private readonly onNpcPoliceSiren = (distMeters: number) => soundEngine.playPoliceSiren(distMeters);
+  private readonly onNpcFootstep = (distMeters: number, x: number, z: number) => {
+    const npcSurf = this.detectFootstepSurface(x, z);
+    soundEngine.playFootstep(false, {
+      surface: npcSurf === 'sand' ? 'dirt' : npcSurf,
+      isCrouching: false,
+      distanceMeters: distMeters,
+    });
+    if (distMeters < 24) {
+      if (npcSurf === 'water') {
+        this.spawnWaterSplash(
+          _waterSplashPt.set(x, this.getWaterLevelAt(x, z) ?? -0.45, z),
+          0.62,
+          true,
+        );
+      } else if (npcSurf === 'sand') {
+        this.spawnSandPuff(
+          _waterSplashPt.set(x, (this.arena?.groundHeightAt(x, z) ?? 0) + 0.04, z),
+          _waterSplashNorm,
+          0.58,
+        );
+      }
+    }
+  };
   private mapId: MapId = 'simulator_city';
   private dropSector: DropSector = 'west';
   private loadoutConfig: LoadoutConfig = { ...DEFAULT_LOADOUT_CONFIG };
@@ -1207,11 +1245,15 @@ export class ShooterEngine {
     const frustum = gfx.shadowQuality === 'high' ? 48 : gfx.shadowQuality === 'medium' ? 46 : 34;
     this.keyLight.shadow.bias = gfx.shadowQuality === 'high' ? -0.00035 : -0.0005;
     this.keyLight.shadow.normalBias = gfx.shadowQuality === 'high' ? 0.025 : 0.02;
-    this.keyLight.shadow.camera.left = -frustum;
-    this.keyLight.shadow.camera.right = frustum;
-    this.keyLight.shadow.camera.top = frustum;
-    this.keyLight.shadow.camera.bottom = -frustum;
-    this.keyLight.shadow.camera.updateProjectionMatrix();
+    if (this.lastShadowFrustum !== frustum) {
+      this.lastShadowFrustum = frustum;
+      this.keyLight.shadow.camera.left = -frustum;
+      this.keyLight.shadow.camera.right = frustum;
+      this.keyLight.shadow.camera.top = frustum;
+      this.keyLight.shadow.camera.bottom = -frustum;
+      this.keyLight.shadow.camera.updateProjectionMatrix();
+      this.renderer.shadowMap.needsUpdate = true;
+    }
 
     const baseFar =
       this.phase === 'menu' && this.lobbyViewMode === 'map'
@@ -1252,12 +1294,34 @@ export class ShooterEngine {
         });
         this.composer = new EffectComposer(this.renderer, this.composerRT);
         this.composer.addPass(new RenderPass(this.scene, this.camera));
-        this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.14, 0.28, 1.15);
+        // Half-resolution bloom preserves full native sharpness while cutting bloom blur fillrate ~4x
+        this.bloomPass = new UnrealBloomPass(
+          new THREE.Vector2(Math.max(1, Math.floor(rtW * 0.5)), Math.max(1, Math.floor(rtH * 0.5))),
+          0.14,
+          0.28,
+          1.15,
+        );
         this.composer.addPass(this.bloomPass);
         this.composer.addPass(new OutputPass());
+        this.lastComposerW = 0;
+        this.lastComposerH = 0;
+        this.lastComposerRatio = 0;
       }
-      this.composer.setPixelRatio(targetRatio);
-      this.composer.setSize(w, h);
+      if (
+        this.lastComposerW !== w ||
+        this.lastComposerH !== h ||
+        this.lastComposerRatio !== targetRatio
+      ) {
+        this.lastComposerW = w;
+        this.lastComposerH = h;
+        this.lastComposerRatio = targetRatio;
+        this.composer.setPixelRatio(targetRatio);
+        this.composer.setSize(w, h);
+        this.bloomPass?.setSize(
+          Math.max(1, Math.floor(w * targetRatio * 0.5)),
+          Math.max(1, Math.floor(h * targetRatio * 0.5)),
+        );
+      }
     }
   }
 
@@ -2472,7 +2536,9 @@ export class ShooterEngine {
       );
       if (realTargets.waters) {
         for (let w = 0; w < realTargets.waters.length; w++) {
-          realTargets.waters[w].update(this.elapsedTime, _envSunDir, _envHorizonCol, _envSunCol);
+          if (realTargets.waters[w].mesh.visible) {
+            realTargets.waters[w].update(this.elapsedTime, _envSunDir, _envHorizonCol, _envSunCol);
+          }
         }
       }
       if (realTargets.terrainSplats) {
@@ -6335,8 +6401,17 @@ export class ShooterEngine {
             gfx.hardwareAcceleration,
           );
           this.renderer.setPixelRatio(nextRatio);
-          if (this.composer && this.usePostProcessing) {
+          if (this.composer && this.usePostProcessing && this.lastComposerRatio !== nextRatio) {
+            const cw = this.container.clientWidth || window.innerWidth;
+            const ch = Math.max(1, this.container.clientHeight || window.innerHeight);
+            this.lastComposerW = cw;
+            this.lastComposerH = ch;
+            this.lastComposerRatio = nextRatio;
             this.composer.setPixelRatio(nextRatio);
+            this.bloomPass?.setSize(
+              Math.max(1, Math.floor(cw * nextRatio * 0.5)),
+              Math.max(1, Math.floor(ch * nextRatio * 0.5)),
+            );
           }
         }
       }
@@ -6587,12 +6662,16 @@ export class ShooterEngine {
       );
       const transitActors = this.arena.smartCityTransit?.getGateActors();
       const npcGateActors = this.arena.npcManager?.getMansionGateActors?.();
-      const portalActors =
-        transitActors && npcGateActors && npcGateActors.length > 0
-          ? [...transitActors, ...npcGateActors]
-          : npcGateActors && npcGateActors.length > 0
-            ? npcGateActors
-            : transitActors;
+      let portalActors: ReadonlyArray<{ x: number; z: number }> | undefined;
+      if (transitActors && npcGateActors && npcGateActors.length > 0) {
+        const scratch = this._portalActorsScratch;
+        scratch.length = 0;
+        for (let i = 0; i < transitActors.length; i++) scratch.push(transitActors[i]);
+        for (let i = 0; i < npcGateActors.length; i++) scratch.push(npcGateActors[i]);
+        portalActors = scratch;
+      } else {
+        portalActors = npcGateActors && npcGateActors.length > 0 ? npcGateActors : transitActors;
+      }
       const drivenForPortals = this.activeVehicleId ? this.vehicleManager.getById(this.activeVehicleId) : null;
       this.arena.smartCity?.update(
         dt,
@@ -6646,76 +6725,65 @@ export class ShooterEngine {
       soundEngine.setSimulatorOutdoorAmbience(true, this.envSnapshot.nightFactor);
       soundEngine.updateMansionPartyMusic(this.playerPos.x, this.playerPos.y, this.playerPos.z);
       if (this.arena) {
-        const activeHelis = this.vehicleManager.vehicles
-          .filter((v) => v.kind === 'apex_heli')
-          .map((v) => ({
-            x: v.position.x,
-            z: v.position.z,
-            hasDriver: Boolean(v.driverId),
-            destroyed: v.destroyed,
-          }));
-        const readyPads = stepHelicopterPadRespawn(
-          HELICOPTER_PADS,
-          activeHelis,
-          this.helipadTracker,
-          dt,
-        );
-        for (let i = 0; i < readyPads.length; i++) {
-          const pad = readyPads[i];
-          this.vehicleManager.spawnDynamicVehicle(
-            'apex_heli',
-            pad.x,
-            pad.deckY,
-            pad.z,
-            pad.yaw,
-            'heli_respawn',
+        this.helipadCheckAccum += dt;
+        if (this.helipadCheckAccum >= 0.25) {
+          const stepHeliDt = this.helipadCheckAccum;
+          this.helipadCheckAccum = 0;
+          const helis = this._activeHelisScratch;
+          helis.length = 0;
+          const vehs = this.vehicleManager.vehicles;
+          for (let i = 0; i < vehs.length; i++) {
+            const v = vehs[i];
+            if (v.kind === 'apex_heli') {
+              helis.push({
+                x: v.position.x,
+                z: v.position.z,
+                hasDriver: Boolean(v.driverId),
+                destroyed: v.destroyed,
+              });
+            }
+          }
+          const readyPads = stepHelicopterPadRespawn(
+            HELICOPTER_PADS,
+            helis,
+            this.helipadTracker,
+            stepHeliDt,
           );
-          this.interactFeedback = `Helicopter arrived at ${pad.label}`;
-          this.interactFeedbackTimer = 2.6;
+          for (let i = 0; i < readyPads.length; i++) {
+            const pad = readyPads[i];
+            this.vehicleManager.spawnDynamicVehicle(
+              'apex_heli',
+              pad.x,
+              pad.deckY,
+              pad.z,
+              pad.yaw,
+              'heli_respawn',
+            );
+            this.interactFeedback = `Helicopter arrived at ${pad.label}`;
+            this.interactFeedbackTimer = 2.6;
+          }
         }
       }
       if (this.arena?.npcManager) {
         const activePlayerVeh = this.activeVehicleId ? this.vehicleManager.getById(this.activeVehicleId) : null;
-        const playerVehicleCol =
-          activePlayerVeh && !activePlayerVeh.destroyed
-            ? {
-                x: activePlayerVeh.position.x,
-                z: activePlayerVeh.position.z,
-                yaw: activePlayerVeh.yaw,
-                radius: Math.max(activePlayerVeh.spec.bodyW, activePlayerVeh.spec.bodyL) * 0.45,
-              }
-            : undefined;
+        let playerVehicleCol: { x: number; z: number; yaw: number; radius: number } | undefined;
+        if (activePlayerVeh && !activePlayerVeh.destroyed) {
+          const pvc = this._playerVehColScratch;
+          pvc.x = activePlayerVeh.position.x;
+          pvc.z = activePlayerVeh.position.z;
+          pvc.yaw = activePlayerVeh.yaw;
+          pvc.radius = Math.max(activePlayerVeh.spec.bodyW, activePlayerVeh.spec.bodyL) * 0.45;
+          playerVehicleCol = pvc;
+        }
         const gangShots = this.arena.npcManager.update(
           dt,
           this.elapsedTime,
           this.envSnapshot.phase,
           this.camera.position,
           this.playerPos,
-          (distMeters) => soundEngine.playNpcCarHorn(distMeters),
-          (distMeters) => soundEngine.playPoliceSiren(distMeters),
-          (distMeters, x, z) => {
-            const npcSurf = this.detectFootstepSurface(x, z);
-            soundEngine.playFootstep(false, {
-              surface: npcSurf === 'sand' ? 'dirt' : npcSurf,
-              isCrouching: false,
-              distanceMeters: distMeters,
-            });
-            if (distMeters < 24) {
-              if (npcSurf === 'water') {
-                this.spawnWaterSplash(
-                  _waterSplashPt.set(x, this.getWaterLevelAt(x, z) ?? -0.45, z),
-                  0.62,
-                  true,
-                );
-              } else if (npcSurf === 'sand') {
-                this.spawnSandPuff(
-                  _waterSplashPt.set(x, (this.arena?.groundHeightAt(x, z) ?? 0) + 0.04, z),
-                  _waterSplashNorm,
-                  0.58,
-                );
-              }
-            }
-          },
+          this.onNpcCarHorn,
+          this.onNpcPoliceSiren,
+          this.onNpcFootstep,
           this.camera,
           playerVehicleCol,
         );
@@ -7568,6 +7636,7 @@ export class ShooterEngine {
         this.keyLight.position.set(this.lastShadowX + 42, 68, this.lastShadowZ + 34);
         this.keyLight.target.position.set(this.lastShadowX, this.lastShadowY, this.lastShadowZ);
         this.keyLight.target.updateMatrixWorld();
+        this.renderer.shadowMap.needsUpdate = true;
       }
     }
 
@@ -8839,10 +8908,17 @@ export class ShooterEngine {
         label: this.customDropTarget.label,
       });
     }
+    const vpx = this.playerPos.x;
+    const vpz = this.playerPos.z;
+    const maxVehBlipDistSq = 220 * 220;
     for (let i = 0; i < this.vehicleManager.vehicles.length; i++) {
       const v = this.vehicleManager.vehicles[i];
       if (!v.destroyed && v.id !== this.activeVehicleId) {
-        radarBlips.push({ x: v.position.x, z: v.position.z, kind: 'vehicle' });
+        const dx = v.position.x - vpx;
+        const dz = v.position.z - vpz;
+        if (dx * dx + dz * dz <= maxVehBlipDistSq) {
+          radarBlips.push({ x: v.position.x, z: v.position.z, kind: 'vehicle' });
+        }
       }
     }
 

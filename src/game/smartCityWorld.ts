@@ -102,6 +102,7 @@ interface AnimatedRobotVisual {
   sprayCone?: THREE.Mesh;
   collapseProgress: number;
   collapseDir: number;
+  lastCharStage?: number;
 }
 
 interface AnimatedDroneVisual {
@@ -1771,6 +1772,7 @@ export function buildSmartCityWorld(
       toolBoom: isHeavy ? toolBoom : undefined,
       collapseProgress: 0,
       collapseDir: robotIdx % 2 === 0 ? 1 : -1,
+      lastCharStage: 0,
     };
   };
 
@@ -2257,6 +2259,7 @@ export function buildSmartCityWorld(
   };
 
   let lastGrowthVis = state.cropGrowthStage;
+  let lastSecurityAlert = false;
   let smokePulseAccum = 0;
   const tmpArmWorld = new THREE.Vector3();
 
@@ -2324,38 +2327,41 @@ export function buildSmartCityWorld(
             soundEngine.playGateChime(gateRes.targetOpen === 1, minDist);
           }
         }
+        const prevGateOpen = dg.openProgress;
         dg.openProgress = gateRes.open;
-        const slideOffset = dg.openProgress * 7.2;
-        const leftLocalX = -4.05 - slideOffset;
-        const rightLocalX = 4.05 + slideOffset;
-        dg.leftLeaf.position.x = leftLocalX;
-        dg.rightLeaf.position.x = rightLocalX;
-        const pistonLen = Math.max(1.2, 3.6 - dg.openProgress * 2.2);
-        dg.leftPiston.scale.y = pistonLen;
-        dg.leftPiston.position.x = -5.6 - dg.openProgress * 1.1;
-        dg.rightPiston.scale.y = pistonLen;
-        dg.rightPiston.position.x = 5.6 + dg.openProgress * 1.1;
+        if (Math.abs(dg.openProgress - prevGateOpen) > 1e-4) {
+          const slideOffset = dg.openProgress * 7.2;
+          const leftLocalX = -4.05 - slideOffset;
+          const rightLocalX = 4.05 + slideOffset;
+          dg.leftLeaf.position.x = leftLocalX;
+          dg.rightLeaf.position.x = rightLocalX;
+          const pistonLen = Math.max(1.2, 3.6 - dg.openProgress * 2.2);
+          dg.leftPiston.scale.y = pistonLen;
+          dg.leftPiston.position.x = -5.6 - dg.openProgress * 1.1;
+          dg.rightPiston.scale.y = pistonLen;
+          dg.rightPiston.position.x = 5.6 + dg.openProgress * 1.1;
 
-        // Sync rotated OBB leaf colliders smoothly so closed/opening doors block ALL vehicles & player!
-        const cosY = Math.cos(dg.spec.yaw);
-        const sinY = Math.sin(dg.spec.yaw);
-        const leafActive = dg.openProgress < 0.85;
-        const updateLeafCol = (col: ColliderBox, lx: number) => {
-          const cx = dg.spec.x + lx * cosY + 0.18 * sinY;
-          const cz = dg.spec.z - lx * sinY + 0.18 * cosY;
-          const extX = Math.abs(col.halfW * cosY) + Math.abs(col.halfD * sinY);
-          const extZ = Math.abs(col.halfW * sinY) + Math.abs(col.halfD * cosY);
-          col.cx = cx;
-          col.cz = cz;
-          col.minX = cx - extX;
-          col.maxX = cx + extX;
-          col.minZ = cz - extZ;
-          col.maxZ = cz + extZ;
-          col.maxY = leafActive ? 6.2 : -100;
-        };
-        updateLeafCol(dg.leftCollider, leftLocalX);
-        updateLeafCol(dg.rightCollider, rightLocalX);
-        dg.ledBarMat.color.setHex(dg.openProgress > 0.35 ? 0x67e8f9 : 0xe0f7ff);
+          // Sync rotated OBB leaf colliders smoothly so closed/opening doors block ALL vehicles & player!
+          const cosY = Math.cos(dg.spec.yaw);
+          const sinY = Math.sin(dg.spec.yaw);
+          const leafActive = dg.openProgress < 0.85;
+          const updateLeafCol = (col: ColliderBox, lx: number) => {
+            const cx = dg.spec.x + lx * cosY + 0.18 * sinY;
+            const cz = dg.spec.z - lx * sinY + 0.18 * cosY;
+            const extX = Math.abs(col.halfW * cosY) + Math.abs(col.halfD * sinY);
+            const extZ = Math.abs(col.halfW * sinY) + Math.abs(col.halfD * cosY);
+            col.cx = cx;
+            col.cz = cz;
+            col.minX = cx - extX;
+            col.maxX = cx + extX;
+            col.minZ = cz - extZ;
+            col.maxZ = cz + extZ;
+            col.maxY = leafActive ? 6.2 : -100;
+          };
+          updateLeafCol(dg.leftCollider, leftLocalX);
+          updateLeafCol(dg.rightCollider, rightLocalX);
+          dg.ledBarMat.color.setHex(dg.openProgress > 0.35 ? 0x67e8f9 : 0xe0f7ff);
+        }
       }
 
       // Skip all heavy visual/particle/robot/drone matrix updates when culled/far away
@@ -2370,10 +2376,12 @@ export function buildSmartCityWorld(
       if (emitSmokeTick) smokePulseAccum = 0;
 
       if (state.securityAlert) {
+        lastSecurityAlert = true;
         const flash = Math.sin(elapsed * 11) > 0;
         securityBeaconMat.color.setHex(flash ? 0xef4444 : 0x38bdf8);
         securityBeaconMat.emissive.setHex(flash ? 0xdc2626 : 0x0ea5e9);
-      } else {
+      } else if (lastSecurityAlert) {
+        lastSecurityAlert = false;
         securityBeaconMat.color.setHex(0x38bdf8);
         securityBeaconMat.emissive.setHex(0x0ea5e9);
       }
@@ -2434,10 +2442,15 @@ export function buildSmartCityWorld(
         vis.root.position.set(ag.x, 0.06, ag.z);
         vis.root.rotation.y = ag.yaw;
 
-        // Progressive material darkening & light flicker/shutoff
-        if (dmg.stage >= 2) {
-          const charShade = dmg.stage === 2 ? 0.85 : dmg.stage === 3 ? 0.68 : 0.48;
-          vis.bodyMat.color.setHex(vis.baseColorHex).multiplyScalar(charShade);
+        // Progressive material darkening & light flicker/shutoff (only update color on stage transition)
+        if (dmg.stage !== vis.lastCharStage) {
+          vis.lastCharStage = dmg.stage;
+          if (dmg.stage >= 2) {
+            const charShade = dmg.stage === 2 ? 0.85 : dmg.stage === 3 ? 0.68 : 0.48;
+            vis.bodyMat.color.setHex(vis.baseColorHex).multiplyScalar(charShade);
+          } else {
+            vis.bodyMat.color.setHex(vis.baseColorHex);
+          }
         }
         if (dmg.lightsOff) {
           vis.accMat.emissiveIntensity = 0;

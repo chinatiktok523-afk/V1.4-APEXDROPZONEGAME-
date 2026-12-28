@@ -62,6 +62,7 @@ export interface AnimatedDisplayEntry {
   audioRangeMeters?: number;
   audioUnlocked?: boolean;
   disabled?: boolean;
+  lastVideoTime?: number;
 }
 
 interface SharedVideoStream {
@@ -680,8 +681,24 @@ export class DigitalDisplayManager {
             : Math.min(0.045, baseInterval * Math.min(1.35, clampedScale))
         : baseInterval * nonVideoScale;
       if (elapsedSec - e.lastDrawTime >= effectiveInterval) {
+        if (
+          e.video &&
+          !e.videoFailed &&
+          e.damageHits === 0 &&
+          e.video.readyState >= 2 &&
+          typeof e.video.currentTime === 'number' &&
+          Number.isFinite(e.video.currentTime) &&
+          e.lastVideoTime !== undefined &&
+          Math.abs(e.video.currentTime - e.lastVideoTime) < 0.001
+        ) {
+          e.lastDrawTime = elapsedSec;
+          continue;
+        }
         e.lastDrawTime = elapsedSec;
         this.drawEntry(e, elapsedSec + e.phaseOffset);
+        if (e.video && typeof e.video.currentTime === 'number' && Number.isFinite(e.video.currentTime)) {
+          e.lastVideoTime = e.video.currentTime;
+        }
         e.texture.needsUpdate = true;
       }
     }

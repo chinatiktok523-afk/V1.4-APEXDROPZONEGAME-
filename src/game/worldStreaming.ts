@@ -173,6 +173,13 @@ export class WorldStreamingController {
 
   private extraGeos: THREE.BufferGeometry[] = [];
   private extraMats: THREE.Material[] = [];
+  private lastOccCamX = NaN;
+  private lastOccCamY = NaN;
+  private lastOccCamZ = NaN;
+  private lastOccMapLobby = false;
+  private lastOccDirX = NaN;
+  private lastOccDirY = NaN;
+  private lastOccDirZ = NaN;
 
   private stats: WorldStreamingStats = {
     totalTerrainChunks: 0,
@@ -649,8 +656,30 @@ export class WorldStreamingController {
 
     if (isMapLobby) {
       _activeOccluders.length = 0;
+      this.lastOccMapLobby = true;
     } else {
-      this.refreshActiveOccluders(camX, camY, camZ);
+      const m = camera.matrixWorld.elements;
+      const dx = camX - this.lastOccCamX;
+      const dy = camY - this.lastOccCamY;
+      const dz = camZ - this.lastOccCamZ;
+      const fdx = m[8] - this.lastOccDirX;
+      const fdy = m[9] - this.lastOccDirY;
+      const fdz = m[10] - this.lastOccDirZ;
+      if (
+        this.lastOccMapLobby ||
+        Number.isNaN(this.lastOccCamX) ||
+        dx * dx + dy * dy + dz * dz > 0.04 ||
+        fdx * fdx + fdy * fdy + fdz * fdz > 0.01
+      ) {
+        this.lastOccCamX = camX;
+        this.lastOccCamY = camY;
+        this.lastOccCamZ = camZ;
+        this.lastOccDirX = m[8];
+        this.lastOccDirY = m[9];
+        this.lastOccDirZ = m[10];
+        this.lastOccMapLobby = false;
+        this.refreshActiveOccluders(camX, camY, camZ);
+      }
     }
 
     const stats = this.stats;
@@ -890,5 +919,7 @@ export class WorldStreamingController {
     for (let i = 0; i < this.extraMats.length; i++) this.extraMats[i].dispose();
     this.extraGeos.length = 0;
     this.extraMats.length = 0;
+    this.lastOccCamX = NaN;
+    this.lastOccMapLobby = false;
   }
 }
